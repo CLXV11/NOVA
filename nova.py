@@ -22,6 +22,7 @@ from enum import Enum
 from datetime import datetime, timedelta
 import re
 import math
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 from colorama import init, Fore, Style
@@ -164,6 +165,9 @@ class Config:
     # API Configuration
     GRAPH_API_VERSION = "v18.0"
     GRAPH_API_BASE = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+    REQUEST_TIMEOUT = (5, 20)
+    MAX_REACTIONS = 5000
+    MAX_PAGES = 50
     
     # Analysis thresholds
     MIN_ACCOUNT_AGE_DAYS = 30
@@ -215,50 +219,90 @@ def print_premium_logo():
 
 # ==================== GRAPH API CLIENT ====================
 class FacebookGraphAPI:
-    """Professional Graph API client with intelligent fallback"""
-    
+    """Graph API client with bounded requests and strict pagination origin checks."""
+
     def __init__(self, access_token: str):
         self.access_token = access_token
         self.session = requests.Session()
-        self.session.params = {"access_token": access_token}
+        # Never put credentials in Session.params: that would attach the token
+        # to every URL, including an untrusted paging.next URL.
         self.cache = {}
         self.rate_limit_remaining = None
-    
+
+    @staticmethod
+    def _safe_graph_url(url: str) -> Optional[str]:
+        """Accept only HTTPS URLs on the official Graph API host and strip tokens."""
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme != "https" or parsed.hostname != "graph.facebook.com"
+                    or parsed.port not in (None, 443)
+                    or parsed.username is not None or parsed.password is not None
+                    or not parsed.path.startswith(f"/{Config.GRAPH_API_VERSION}/")):
+                return None
+            query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                     if key.lower() != "access_token"]
+            return urlunsplit(("https", "graph.facebook.com", parsed.path,
+                               urlencode(query), ""))
+        except (TypeError, ValueError):
+            return None
+
     def get_post_reactions(self, post_id: str, limit: int = 100) -> List[Dict]:
-        """Fetch reactions using Graph API"""
+        """Fetch a bounded number of reactions; never follow paging links off-host."""
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            return []
+        if limit < 1:
+            return []
+        limit = min(limit, Config.MAX_REACTIONS)
+
         url = f"{Config.GRAPH_API_BASE}/{post_id}/reactions"
         all_reactions = []
-        
         params = {
+            "access_token": self.access_token,
             "limit": min(limit, 100),
-            "fields": "id,name,pic_small,profile_type"
+            "fields": "id,name,pic_small,profile_type",
         }
-        
+        seen_urls = set()
+        pages = 0
+
         try:
-            response = self.session.get(url, params=params)
-            response.raise_for_status()
-            data = response.json()
-            
-            all_reactions.extend(data.get("data", []))
-            
-            # Paginate if needed
-            while "paging" in data and "next" in data["paging"] and len(all_reactions) < limit:
-                response = self.session.get(data["paging"]["next"])
+            while url and len(all_reactions) < limit and pages < Config.MAX_PAGES:
+                safe_url = self._safe_graph_url(url)
+                if not safe_url or safe_url in seen_urls:
+                    break
+                seen_urls.add(safe_url)
+                response = self.session.get(
+                    safe_url, params=params, timeout=Config.REQUEST_TIMEOUT
+                )
                 response.raise_for_status()
                 data = response.json()
-                all_reactions.extend(data.get("data", []))
-            
+                if not isinstance(data, dict):
+                    break
+                page_items = data.get("data", [])
+                if isinstance(page_items, list):
+                    all_reactions.extend(item for item in page_items if isinstance(item, dict))
+                pages += 1
+
+                next_url = data.get("paging", {}).get("next")
+                url = self._safe_graph_url(next_url) if isinstance(next_url, str) else None
+                # The access token is passed only after the next URL passes origin validation.
+                params = {"access_token": self.access_token}
+
             return all_reactions[:limit]
-            
-        except requests.exceptions.RequestException as e:
-            logging.error(f"Graph API error: {e}")
+        except (requests.exceptions.RequestException, ValueError, TypeError) as exc:
+            # Exception text may contain a request URL; never log it because URLs can carry tokens.
+            logging.error("Graph API request failed (%s)", type(exc).__name__)
             return []
-    
+
     def get_user_profile(self, user_id: str) -> Optional[Dict]:
-        """Fetch detailed user profile"""
+        """Fetch detailed profile data for a numeric Graph API user ID."""
+        user_id = str(user_id)
+        if not re.fullmatch(r"[0-9]+", user_id):
+            return None
         if user_id in self.cache:
             return self.cache[user_id]
-        
+
         url = f"{Config.GRAPH_API_BASE}/{user_id}"
         fields = [
             "id", "name", "picture.width(200).height(200)",
@@ -268,53 +312,60 @@ class FacebookGraphAPI:
             "posts.limit(100){created_time}",
             "photos.limit(100){created_time}"
         ]
-        
-        params = {"fields": ",".join(fields)}
-        
+        params = {"access_token": self.access_token, "fields": ",".join(fields)}
+
         try:
-            response = self.session.get(url, params=params)
+            response = self.session.get(url, params=params, timeout=Config.REQUEST_TIMEOUT)
             response.raise_for_status()
             profile_data = response.json()
+            if not isinstance(profile_data, dict):
+                return None
             self.cache[user_id] = profile_data
             return profile_data
-        except requests.exceptions.RequestException as e:
-            logging.warning(f"Failed to fetch profile {user_id}: {e}")
+        except (requests.exceptions.RequestException, ValueError, TypeError) as exc:
+            logging.warning("Profile request failed (%s)", type(exc).__name__)
             return None
-    
+
     def bulk_get_profiles(self, user_ids: List[str]) -> Dict[str, Dict]:
-        """Fetch multiple profiles efficiently using batch requests"""
+        """Fetch numeric user IDs in bounded Graph API batches."""
+        safe_ids = [str(uid) for uid in user_ids if re.fullmatch(r"[0-9]+", str(uid))]
         profiles = {}
-        batch_size = 50  # Facebook batch limit
-        
-        for i in range(0, len(user_ids), batch_size):
-            batch = user_ids[i:i + batch_size]
+        batch_size = 50
+
+        for i in range(0, len(safe_ids), batch_size):
+            batch = safe_ids[i:i + batch_size]
             batch_requests = []
-            
             for user_id in batch:
-                relative_url = f"{user_id}?fields=id,name,picture,about,education,work,location,relationship_status,friends.limit(5000),posts.limit(50){{created_time}}"
-                batch_requests.append({
-                    "method": "GET",
-                    "relative_url": relative_url
-                })
-            
+                relative_url = (
+                    f"{user_id}?fields=id,name,picture,about,education,work,location,"
+                    "relationship_status,friends.limit(5000),posts.limit(50){created_time}"
+                )
+                batch_requests.append({"method": "GET", "relative_url": relative_url})
+
             try:
-                url = f"{Config.GRAPH_API_BASE}/"
-                params = {
-                    "batch": json.dumps(batch_requests),
-                    "include_headers": "false"
-                }
-                response = self.session.post(url, params=params)
+                response = self.session.post(
+                    f"{Config.GRAPH_API_BASE}/",
+                    params={"access_token": self.access_token},
+                    data={"batch": json.dumps(batch_requests), "include_headers": "false"},
+                    timeout=Config.REQUEST_TIMEOUT,
+                )
                 response.raise_for_status()
-                
-                for user_id, result in zip(batch, response.json()):
-                    if result.get("code") == 200:
-                        body = json.loads(result["body"])
+                batch_results = response.json()
+                if not isinstance(batch_results, list):
+                    continue
+                for user_id, result in zip(batch, batch_results):
+                    if not isinstance(result, dict) or result.get("code") != 200:
+                        continue
+                    try:
+                        body = json.loads(result.get("body", "{}"))
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(body, dict):
                         profiles[user_id] = body
                         self.cache[user_id] = body
-                        
-            except Exception as e:
-                logging.error(f"Batch request failed: {e}")
-        
+            except (requests.exceptions.RequestException, ValueError, TypeError) as exc:
+                logging.error("Batch profile request failed (%s)", type(exc).__name__)
+
         return profiles
 
 
@@ -564,14 +615,12 @@ class ScoringEngine:
         if ml_anomaly_score is not None and Config.WEIGHTS["ml_anomaly"] > 0:
             scores["ml_anomaly"] = ml_anomaly_score * 100
         
-        # Calculate weighted final score
-        final_score = 0
-        for category, score in scores.items():
-            final_score += score * self.weights.get(category, 0)
-        
-        # Adjust for missing ML component
-        if not SKLEARN_AVAILABLE:
-            final_score = final_score / (1 - 0.1)  # Normalize without ML weight
+        # Normalize by the weights actually represented in this analysis.
+        # ML may be installed but not trained (e.g. fewer than 10 profiles).
+        active_weight = sum(self.weights.get(category, 0) for category in scores)
+        weighted_total = sum(score * self.weights.get(category, 0)
+                             for category, score in scores.items())
+        final_score = weighted_total / active_weight if active_weight > 0 else 0
         
         final_score = min(max(final_score, 0), 100)
         
@@ -588,7 +637,7 @@ class ScoringEngine:
             flags=flags,
             confidence=confidence,
             ml_anomaly_score=ml_anomaly_score,
-            analysis_method="hybrid" if ml_anomaly_score else "rule_based"
+            analysis_method="hybrid" if ml_anomaly_score is not None else "rule_based"
         )
     
     def _calculate_confidence(self, scores: Dict[str, float], 
@@ -834,6 +883,8 @@ def main():
     parser.add_argument("--output", help="Save report as JSON file")
     
     args = parser.parse_args()
+    if not 1 <= args.max <= Config.MAX_REACTIONS:
+        parser.error(f"--max must be between 1 and {Config.MAX_REACTIONS}")
     
     # Display logo
     print_premium_logo()
