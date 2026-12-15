@@ -25,7 +25,17 @@ from phishhunter.core.models import ScanResult, Verdict
 from phishhunter.core.netguard import DnsClient, DnsError
 from phishhunter.core.options import DEFAULT_USER_AGENT, ScanOptions
 from phishhunter.core.rules import Rules, RulesError, load_rules
-from phishhunter.reporters.formatter import hang, make_console, one_line, render_banner, render_report, render_summary
+from phishhunter.reporters.formatter import (
+    glyphs_for,
+    hang,
+    make_console,
+    one_line,
+    render_banner,
+    render_report,
+    render_summary,
+    spinner_for,
+    wants_ascii,
+)
 from phishhunter.reporters.json_report import build_report, write_json
 
 EXIT_OK, EXIT_FINDINGS, EXIT_USAGE, EXIT_ERRORS, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
@@ -91,7 +101,7 @@ def _existing_file(value: str) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="phishhunter", description="PhishHunter \u2014 Deep Link & Phishing Analyzer (defensive, static analysis only).",
+        prog="phishhunter", description="PhishHunter - Deep Link & Phishing Analyzer (defensive, static analysis only).",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EXAMPLES)
     parser.add_argument("--version", action="version", version=f"phishhunter {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -118,6 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--env-file", metavar="FILE", type=_existing_file, help="file with API keys (default: ./.env if present)")
     scan.add_argument("--json", metavar="PATH", help="write a JSON report to PATH ('-' = stdout, no terminal report)")
     scan.add_argument("--no-color", action="store_true", help="disable colours")
+    scan.add_argument("--ascii", action="store_true", help="ASCII-only output (also automatic for non-UTF-8 terminals or PHISHHUNTER_ASCII=1)")
     scan.add_argument("--no-banner", action="store_true", help="do not print the banner")
     scan.add_argument("-q", "--quiet", action="store_true", help="one line per URL")
     scan.add_argument("--summary", action="store_true", help="batch: summary table only")
@@ -135,6 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", help="check the environment (dependencies, DNS, keys, rules)")
     doctor.add_argument("--online", action="store_true", help="also test a real DNS lookup")
     doctor.add_argument("--no-color", action="store_true")
+    doctor.add_argument("--ascii", action="store_true")
     doctor.add_argument("--rules", metavar="FILE", type=_existing_file)
     doctor.add_argument("--env-file", metavar="FILE", type=_existing_file)
     doctor.add_argument("--dns-server", action="append", default=[], type=_ip_arg, metavar="IP")
@@ -142,6 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     rules = sub.add_parser("rules", help="validate and summarize a rules file")
     rules.add_argument("--file", metavar="FILE", type=_existing_file, help="rules file (default: built-in)")
     rules.add_argument("--no-color", action="store_true")
+    rules.add_argument("--ascii", action="store_true")
     return parser
 
 
@@ -218,8 +231,9 @@ def build_options(args: argparse.Namespace, rules: Rules, env: Mapping[str, str]
 
 def cmd_scan(args: argparse.Namespace) -> int:
     json_stdout = args.json == "-"
-    console = make_console(no_color=args.no_color)
-    err = make_console(no_color=args.no_color, stderr=True)
+    ascii_mode = wants_ascii(args.ascii)
+    console = make_console(no_color=args.no_color, ascii_mode=ascii_mode)
+    err = make_console(no_color=args.no_color, stderr=True, ascii_mode=ascii_mode)
     try:
         rules = load_rules(args.rules)
         urls = collect_urls(args)
@@ -237,17 +251,17 @@ def cmd_scan(args: argparse.Namespace) -> int:
     if args.allow_private:
         err.print(Text("warning: --allow-private lets requests reach private/loopback addresses; use only in a lab.", style="yellow"))
     if args.mode == "fast" and not args.offline and show_human and console.is_terminal and not args.quiet:
-        err.print(Text("fast mode: offline heuristics only \u2014 use -m deep for redirects, DNS, TLS and page content.", style="dim"))
+        err.print(Text("fast mode: offline heuristics only - use -m deep for redirects, DNS, TLS and page content.", style="dim"))
 
     fancy = show_human and console.is_terminal and not args.quiet
     try:
         if fancy and len(urls) > 1:
-            with Progress(SpinnerColumn(), TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn(),
+            with Progress(SpinnerColumn(spinner_name=spinner_for(console)), TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn(),
                           console=console, transient=True) as progress:
                 task = progress.add_task("Scanning", total=len(urls))
                 results = scanner.scan_many(urls, workers=args.workers, on_result=lambda i, r: progress.advance(task))
         elif fancy:
-            with console.status("Analyzing\u2026", spinner="dots"):
+            with console.status("Analyzing...", spinner=spinner_for(console)):
                 results = scanner.scan_many(urls, workers=1)
         else:
             results = scanner.scan_many(urls, workers=args.workers)
@@ -295,12 +309,13 @@ def _exit_code(results: Sequence[ScanResult], fail_on: str | None) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    console = make_console(no_color=args.no_color)
+    console = make_console(no_color=args.no_color, ascii_mode=wants_ascii(args.ascii))
     render_banner(console)
+    glyph = glyphs_for(console)
     problems = 0
 
     def row(name: str, value: str, ok: bool | None = None) -> None:
-        mark = "" if ok is None else (" \u2714" if ok else " \u2716")
+        mark = "" if ok is None else (f" {glyph.ok}" if ok else f" {glyph.bad}")
         console.print(hang(console, f"{name:<17}", Text(value + mark, style="" if ok is None else ("green" if ok else "red")), label_style="bold"))
 
     row("Python", f"{platform.python_version()} on {platform.system()} {platform.machine()}", sys.version_info >= (3, 10))
@@ -309,11 +324,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         try:
             row(package, metadata.version(package), True)
         except metadata.PackageNotFoundError:
-            row(package, "MISSING \u2014 pip install -r requirements.txt", False)
+            row(package, f"MISSING {glyph.dash} pip install -r requirements.txt", False)
             problems += 1
     try:
         rules = load_rules(args.rules)
-        row("Rules", f"v{rules.version} ({rules.source}) \u2014 {len(rules.brands)} brands, {len(rules.keywords)} keywords", True)
+        row("Rules", f"v{rules.version} ({rules.source}) {glyph.dash} {len(rules.brands)} brands, {len(rules.keywords)} keywords", True)
     except RulesError as exc:
         row("Rules", str(exc), False)
         problems += 1
@@ -326,25 +341,28 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if args.online:
         try:
             answer = dns.lookup("example.com", "A")
-            row("DNS lookup", f"example.com \u2192 {answer.records[0]}", True)
+            row("DNS lookup", f"example.com -> {answer.records[0]}", True)
         except DnsError as exc:
-            row("DNS lookup", f"failed ({exc.kind}) \u2014 check connectivity or use --dns-server", False)
+            row("DNS lookup", f"failed ({exc.kind}) {glyph.dash} check connectivity or use --dns-server", False)
             problems += 1
     console.print(Text("\nAll good." if not problems else f"\n{problems} problem(s) found.", style="green" if not problems else "red"))
     return EXIT_OK if not problems else EXIT_FINDINGS
 
 
 def cmd_rules(args: argparse.Namespace) -> int:
-    console = make_console(no_color=args.no_color)
+    ascii_mode = wants_ascii(args.ascii)
+    console = make_console(no_color=args.no_color, ascii_mode=ascii_mode)
+    glyph = glyphs_for(console)
     try:
         rules = load_rules(args.file)
     except RulesError as exc:
-        make_console(no_color=args.no_color, stderr=True).print(Text(f"error: {exc}", style="red"))
+        make_console(no_color=args.no_color, stderr=True, ascii_mode=ascii_mode).print(Text(f"error: {exc}", style="red"))
         return EXIT_USAGE
-    console.print(Text(f"Rules OK \u2014 version {rules.version} ({rules.source})", style="green"))
-    console.print(Text(f"thresholds: medium \u2265 {rules.thresholds.medium}, high \u2265 {rules.thresholds.high}"))
-    console.print(Text(f"{len(rules.brands)} brands \u00b7 {len(rules.keywords)} keywords \u00b7 {len(rules.suspicious_tlds)} TLDs \u00b7 "
-                       f"{len(rules.hosting_platforms)} hosting platforms \u00b7 {len(rules.shorteners)} shorteners"))
+    console.print(Text(f"Rules OK {glyph.dash} version {rules.version} ({rules.source})", style="green"))
+    console.print(Text(f"thresholds: medium >= {rules.thresholds.medium}, high >= {rules.thresholds.high}"))
+    sep = f" {glyph.sep} "
+    console.print(Text(sep.join([f"{len(rules.brands)} brands", f"{len(rules.keywords)} keywords", f"{len(rules.suspicious_tlds)} TLDs",
+                                 f"{len(rules.hosting_platforms)} hosting platforms", f"{len(rules.shorteners)} shorteners"])))
     return EXIT_OK
 
 

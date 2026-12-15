@@ -1,0 +1,53 @@
+name: Misclassified link
+description: A link got a verdict you believe is wrong (false positive or missed phishing)
+title: "verdict: "
+labels: [detection]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Detection quality is the most valuable feedback. **Defang the URL** (`hxxps://example[.]com`).
+        Maintainers will not open links you report.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong
+      options: [False positive (legitimate link flagged), False negative (phishing scored low)]
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: Defanged URL
+      placeholder: hxxps://example[.]com/path
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options: [fast, deep]
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Findings reported
+      description: Paste the findings section or the JSON for this URL.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is the verdict wrong
+      description: How do you know the link is legitimate or malicious? Public references help.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I defanged the URL and removed personal data.
+          required: true

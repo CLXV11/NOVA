@@ -21,23 +21,19 @@ def _escape_char(match: re.Match[str]) -> str:
 
 
 def truncate(text: str, limit: int) -> str:
-    """Shorten ``text`` to ``limit`` characters, adding an ellipsis when cut."""
-    if limit <= 1 or len(text) <= limit:
+    """Shorten text to limit characters, adding an ellipsis when cut."""
+    if limit <= 3 or len(text) <= limit:
         return text
-    return text[: limit - 1] + "\u2026"
+    return text[: limit - 3] + "..."
 
 
 def safe_text(value: object, limit: int = 200) -> str:
-    """Make untrusted text safe to print: escape control/bidi/zero-width characters.
-
-    Prevents terminal escape-sequence injection and visual reordering tricks
-    (e.g. right-to-left override) when attacker-controlled data is displayed.
-    """
+    """Make untrusted text safe to print by escaping control, bidi and zero-width characters."""
     return truncate(_UNSAFE_RE.sub(_escape_char, str(value)), limit)
 
 
 def defang_url(url: str) -> str:
-    """Return a non-clickable form of ``url`` (hxxps://example[.]com/path)."""
+    """Return a non-clickable form of a URL (hxxps://example[.]com/path)."""
     text = re.sub(r"^http", "hxxp", url, flags=re.IGNORECASE)
     match = re.match(r"^([a-z]+://)([^/?#]*)(.*)$", text, flags=re.IGNORECASE | re.DOTALL)
     if not match:
@@ -47,7 +43,7 @@ def defang_url(url: str) -> str:
 
 
 def shannon_entropy(text: str) -> float:
-    """Shannon entropy (bits/char) of ``text``."""
+    """Shannon entropy (bits/char) of text."""
     if not text:
         return 0.0
     counts = Counter(text)
@@ -56,10 +52,7 @@ def shannon_entropy(text: str) -> float:
 
 
 def osa_distance(a: str, b: str, limit: int = 3) -> int:
-    """Optimal-string-alignment distance (Damerau-Levenshtein, adjacent swaps).
-
-    Returns ``limit + 1`` early when the distance is certainly above ``limit``.
-    """
+    """Optimal-string-alignment distance (Damerau-Levenshtein, adjacent swaps)."""
     if a == b:
         return 0
     if abs(len(a) - len(b)) > limit:
@@ -94,16 +87,11 @@ _LEET = str.maketrans({"0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t
 
 
 def confusable_skeleton(text: str) -> str:
-    """Reduce ``text`` to a visual skeleton for look-alike comparison.
-
-    Folds case/diacritics, maps cross-script homoglyphs and leetspeak digits to
-    ASCII, treats i/l/1 alike, removes separators and collapses ``rn``->``m``,
-    ``vv``->``w``.
-    """
+    """Reduce text to a visual skeleton for look-alike comparison."""
     decomposed = unicodedata.normalize("NFKD", text.lower())
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     mapped = "".join(_CONFUSABLES.get(ch, ch) for ch in stripped).translate(_LEET)
-    mapped = re.sub(r"[-_.\s]", "", mapped).replace("i", "l")
+    mapped = re.sub(r"[-_.\\s]", "", mapped).replace("i", "l")
     return mapped.replace("rn", "m").replace("vv", "w")
 
 
@@ -113,7 +101,7 @@ _SCRIPT_FAMILIES = {
 
 
 def scripts_in(text: str) -> set[str]:
-    """Return the set of Unicode script families used by the letters of ``text``."""
+    """Return the set of Unicode script families used by the letters of text."""
     found: set[str] = set()
     for ch in text:
         if not ch.isalpha():
@@ -127,7 +115,7 @@ def scripts_in(text: str) -> set[str]:
 
 
 def homoglyph_chars(text: str) -> list[str]:
-    """Characters in ``text`` that are curated look-alikes of ASCII letters."""
+    """Characters in text that are curated look-alikes of ASCII letters."""
     return [ch for ch in text.lower() if ch in _CONFUSABLES]
 
 
@@ -135,5 +123,5 @@ _URL_IN_TEXT_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 
 
 def defang_text(text: str) -> str:
-    """Defang every ``http(s)://`` URL embedded in free text (evidence, notes)."""
+    """Defang every http(s) URL embedded in free text (evidence, notes)."""
     return _URL_IN_TEXT_RE.sub(lambda match: defang_url(match.group()), text)

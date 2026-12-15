@@ -21,7 +21,7 @@ _OTHER_SCHEMES = frozenset({
 })
 _LABEL_RE = re.compile(r"^[a-z0-9_-]{1,63}$")
 _NUMERIC_PART_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]*|[0-9]+)$")
-_BAD_HOST_CHARS_RE = re.compile(r"[\s<>\"'`{}|^\\]")
+_BAD_HOST_CHARS_RE = re.compile(r"[\s<>\"'\x60{}|^\\]")
 
 
 class InvalidURLError(ValueError):
@@ -88,7 +88,7 @@ class ParsedURL:
 
 
 def refang(text: str) -> tuple[str, bool]:
-    """Undo common URL \"defanging\" (hxxp://example[.]com) and report if anything changed."""
+    """Undo common URL defanging (hxxp://example[.]com) and report if anything changed."""
     out = re.sub(r"^(\s*)hxxp", r"\1http", text, flags=re.IGNORECASE)
     out = re.sub(r"\[\s*:\s*//\s*\]", "://", out)
     for token in ("[.]", "(.)", "{.}", "[dot]", "(dot)", "{dot}"):
@@ -106,13 +106,7 @@ def _strip_outer(raw: str) -> str:
 
 
 def parse_legacy_ipv4(host: str) -> tuple[ipaddress.IPv4Address, str] | None:
-    """Parse numeric hosts written in any ``inet_aton`` notation.
-
-    Browsers accept ``http://3232235777``, ``http://0xC0.0xA8.1.1`` or
-    ``http://0300.0250.0.1``; attackers use them to hide the destination.
-    Returns ``(address, notation)`` where notation is ``standard``, ``decimal``,
-    ``hex``, ``octal`` or ``mixed``.
-    """
+    """Parse numeric hosts written in any inet_aton notation."""
     parts = host.split(".")
     if not 1 <= len(parts) <= 4 or any(not _NUMERIC_PART_RE.match(p) for p in parts):
         return None
@@ -146,7 +140,7 @@ def parse_legacy_ipv4(host: str) -> tuple[ipaddress.IPv4Address, str] | None:
 
 
 def _fix_scheme(text: str, assume_scheme: str) -> tuple[str, bool]:
-    """Return ``(text_with_http(s)_scheme, assumed)`` or raise for other schemes."""
+    """Return (text_with_http(s)_scheme, assumed) or raise for other schemes."""
     fixed = re.match(r"^(https?):/*(?=[^/])", text, flags=re.IGNORECASE)
     if fixed:
         return fixed.group(1).lower() + "://" + text[fixed.end():], False
@@ -165,7 +159,7 @@ def _fix_scheme(text: str, assume_scheme: str) -> tuple[str, bool]:
 
 
 def parse_url(raw: str, *, assume_scheme: str = "https") -> ParsedURL:  # noqa: C901 - linear pipeline
-    """Parse ``raw`` into a :class:`ParsedURL`, mirroring browser URL handling."""
+    """Parse raw into a ParsedURL, mirroring browser URL handling."""
     if not isinstance(raw, str) or not raw.strip():
         raise InvalidURLError("empty URL")
     if len(raw) > MAX_URL_LENGTH:
@@ -277,7 +271,7 @@ def parse_url(raw: str, *, assume_scheme: str = "https") -> ParsedURL:  # noqa: 
 
 
 def join_url(base: str, ref: str) -> str | None:
-    """Resolve a redirect/link target against ``base``; ``None`` when unusable."""
+    """Resolve a redirect/link target against base; None when unusable."""
     ref = ref.strip()
     if not ref or len(ref) > 4096 or CONTROL_RE.search(ref):
         return None
@@ -292,7 +286,7 @@ def join_url(base: str, ref: str) -> str | None:
 
 
 def registrable_of_host(host: str) -> str | None:
-    """Registrable domain (eTLD+1) of ``host``; IP addresses compare as themselves."""
+    """Registrable domain (eTLD+1) of host; IP addresses compare as themselves."""
     host = host.strip().lower().strip("[]").rstrip(".")
     if not host:
         return None
@@ -312,7 +306,7 @@ def registrable_of_host(host: str) -> str | None:
 
 
 def host_of(url: str) -> str | None:
-    """Best-effort lowercase host of an absolute URL (``None`` if it has none)."""
+    """Best-effort lowercase host of an absolute URL (None if it has none)."""
     try:
         return urlsplit(url).hostname
     except ValueError:

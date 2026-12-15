@@ -64,6 +64,9 @@ class ScoringConfig:
     high_requires_categories: int
     critical_bypass_weight: int
     trusted_ignore_max_weight: int
+    strong_signal_weight: int = 25
+    high_requires_strong_signals: int = 3
+    not_corroborating_rules: frozenset[str] = frozenset({"html.form.sensitive_field", "html.form.password"})
 
 
 @dataclass(frozen=True)
@@ -111,7 +114,7 @@ class Rules:
         return {b.key: b for b in self.brands}
 
     def official_brands(self, registrable: str | None) -> tuple[str, ...]:
-        """Brand keys whose official domain list contains ``registrable``."""
+        """Brand keys whose official domain list contains registrable."""
         return self.domain_to_brands.get(registrable or "", ())
 
     def same_family(self, first: str | None, second: str | None) -> bool:
@@ -125,7 +128,7 @@ class Rules:
         )
 
     def platform_for(self, host: str, path: str) -> HostingPlatform | None:
-        """Best matching free-hosting / user-content platform for ``host`` + ``path``."""
+        """Best matching free-hosting / user-content platform for host + path."""
         best: HostingPlatform | None = None
         for platform in self.hosting_platforms:
             if host == platform.domain or host.endswith("." + platform.domain):
@@ -180,7 +183,7 @@ def _patterns(items: Any, where: str) -> tuple[PatternRule, ...]:
 
 
 def parse_rules(data: Any, source: str = "<memory>") -> Rules:  # noqa: C901 - flat validation
-    """Validate ``data`` (already decoded JSON) and build :class:`Rules`."""
+    """Validate data (already decoded JSON) and build Rules."""
     if not isinstance(data, dict):
         raise _fail("rules file must contain a JSON object")
 
@@ -199,6 +202,9 @@ def parse_rules(data: Any, source: str = "<memory>") -> Rules:  # noqa: C901 - f
         int(_get(scoring_raw, "high_requires_categories", int, "scoring")),
         _weight(scoring_raw.get("critical_bypass_weight"), "scoring.critical_bypass_weight"),
         _weight(scoring_raw.get("trusted_ignore_max_weight"), "scoring.trusted_ignore_max_weight"),
+        _weight(scoring_raw.get("strong_signal_weight", 25), "scoring.strong_signal_weight"),
+        int(_get({"v": scoring_raw.get("high_requires_strong_signals", 3)}, "v", int, "scoring.high_requires_strong_signals")),
+        frozenset(_str_list({"v": scoring_raw.get("not_corroborating_rules", ["html.form.sensitive_field", "html.form.password"])}, "v")),
     )
 
     limits_raw = _get(data, "limits", dict)
@@ -263,7 +269,7 @@ def parse_rules(data: Any, source: str = "<memory>") -> Rules:  # noqa: C901 - f
 
 
 def load_rules(path: str | Path | None = None) -> Rules:
-    """Load rules from ``path`` or the bundled ``config/rules.json``."""
+    """Load rules from path or the bundled config/rules.json."""
     try:
         if path is None:
             text = (resources.files("phishhunter") / "config" / "rules.json").read_text(encoding="utf-8")

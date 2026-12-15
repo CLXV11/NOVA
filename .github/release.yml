@@ -1,0 +1,19 @@
+# Categories for GitHub's "Generate release notes" button (no decoration, plain text).
+changelog:
+  exclude:
+    labels: [skip-changelog, dependencies]
+  categories:
+    - title: Breaking changes
+      labels: [breaking]
+    - title: Detection rules and scoring
+      labels: [detection, scoring]
+    - title: New features
+      labels: [enhancement, feature]
+    - title: Fixes
+      labels: [bug, fix]
+    - title: Security
+      labels: [security]
+    - title: Documentation
+      labels: [documentation]
+    - title: Maintenance
+      labels: ["*"]

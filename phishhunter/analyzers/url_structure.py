@@ -68,11 +68,14 @@ class UrlStructureAnalyzer:
         return make_finding(rule, title, "structure", weight, evidence, why, self.name, severity)
 
     def _scheme(self, ctx: AnalysisContext) -> list[Finding]:
-        p = ctx.parsed
-        if p.scheme != "http":
-            return []
-        return [self._f("url.scheme.http", "Unencrypted HTTP connection", 6, f"{p.scheme}://{p.hostport}",
-                        "Login and payment pages on legitimate sites use HTTPS; plain HTTP exposes anything typed.")]
+        p, out = ctx.parsed, []
+        if p.scheme == "http":
+            out.append(self._f("url.scheme.http", "Unencrypted HTTP connection", 6, f"{p.scheme}://{p.hostport}",
+                               "Login and payment pages on legitimate sites use HTTPS; plain HTTP exposes anything typed."))
+        if p.port is not None and p.port not in (80, 443):
+            out.append(self._f("url.port.nonstandard", "Unusual port number", 3 if p.port in _COMMON_ALT_PORTS else 6, f"port {p.port}",
+                               "Public web pages normally use ports 80/443; custom ports are common for throw-away servers."))
+        return out
 
     def _anomalies(self, ctx: AnalysisContext) -> list[Finding]:
         out: list[Finding] = []

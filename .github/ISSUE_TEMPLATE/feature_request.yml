@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a new check, provider or option
+title: "feature: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to detect or automate?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed solution
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: For detection ideas, public reports or defanged examples that show the pattern.
